@@ -292,6 +292,7 @@ static class RunCli
             {
                 valid = r.GridValid,
                 note = r.GridNote,
+                steps = r.GridSteps,
                 dims = r.GridDims,
                 origin = new[] { r.GridOrigin.X, r.GridOrigin.Y, r.GridOrigin.Z },
                 corners = r.Corners,
@@ -333,7 +334,7 @@ static class RunCli
             Console.WriteLine($"wrote (empty) fragment + sidecar to {Path.GetFullPath(pos[1])}");
             return 1;
         }
-        Console.WriteLine($"grid {r.GridDims[0]}x{r.GridDims[1]}x{r.GridDims[2]} (corners {r.Corners}, palette {r.PaletteCells}) — samples {r.SamplesUsed}, faint skipped {r.SamplesSkippedFaint}");
+        Console.WriteLine($"grid {r.GridDims[0]}x{r.GridDims[1]}x{r.GridDims[2]} (corners {r.Corners}, palette {r.PaletteCells}, steps {r.GridSteps[0]:0.#}/{r.GridSteps[1]:0.#}/{r.GridSteps[2]:0.#}) — samples {r.SamplesUsed}, faint skipped {r.SamplesSkippedFaint}");
         foreach (var l in r.Lights)
             Console.WriteLine($"  {l.Name}: pos=({l.Position.X:0.#} {l.Position.Y:0.#} {l.Position.Z:0.#}) " +
                 $"level={l.Level?.ToString() ?? "saturated"} color=({(int)l.Color.X} {(int)l.Color.Y} {(int)l.Color.Z}) " +

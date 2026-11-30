@@ -251,7 +251,7 @@ namespace JKDecompiler.Core
         {
             if (d.Models.Count == 0) return;
             var m0 = d.Models[0];
-            float[] size = { 64f, 64f, 128f };
+            var size = JkaBsp.GridSteps(d);
             float[] mn = { m0.Mins.X, m0.Mins.Y, m0.Mins.Z };
             float[] mx = { m0.Maxs.X, m0.Maxs.Y, m0.Maxs.Z };
             int bw = 0, bh = 0, bv = 0;
@@ -268,7 +268,7 @@ namespace JKDecompiler.Core
                 // mirrors the engine: PRINT_WARNING "light grid array mismatch",
                 // then the whole grid is disabled (no crash, no sampling).
                 // Seen on OF-era maps compiled with a different grid step.
-                r.Warning($"lightarray: {d.LightArray.Data.Length} u16 indices, expected bounds product {expected} ({bw}x{bh}x{bv} at 64/64/128 steps) — engine logs 'light grid array mismatch' and DISABLES dynamic grid lighting on this map");
+                r.Warning($"lightarray: {d.LightArray.Data.Length} u16 indices, expected bounds product {expected} ({bw}x{bh}x{bv} at {size[0]:0.#}/{size[1]:0.#}/{size[2]:0.#} steps) — engine logs 'light grid array mismatch' and DISABLES dynamic grid lighting on this map");
             if (d.LightGrid.Count == 0)
                 r.Warning("lightgrid palette empty (0 cells) — dynamic lighting disabled");
             else if (d.LightArray.Data.Length == expected)

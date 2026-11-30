@@ -50,6 +50,42 @@ namespace JKDecompiler.Core
         public const int SIZE_SURFACE = 148;
         public const int SIZE_LIGHTMAP_BLOCK = LIGHTMAP_BLOCK_BYTES;
         public const int SIZE_GRID_CELL = 30;
+
+        /// <summary>
+        /// Grid step per axis from the worldspawn "gridsize" key, defaulting
+        /// to the OpenJK default (64, 64, 128). The engine reads this key in
+        /// R_LoadEntities (tr_bsp.cpp) before R_LoadLightGrid derives the grid
+        /// bounds; maps that set a different gridsize (e.g. vjun1: "80 80 144")
+        /// mismatch a hardcoded 64/64/128 computation and disable dynamic
+        /// grid lighting. Reads from the parsed entity list, so callers must
+        /// have parsed entities (BspReader does).
+        /// </summary>
+        public static float[] GridSteps(BspData data)
+        {
+            const float X = 64f, Y = 64f, Z = 128f;
+            BspEntity? ws = null;
+            foreach (var e in data.Entities)
+            {
+                if (e.ClassName.Equals("worldspawn", StringComparison.OrdinalIgnoreCase))
+                {
+                    ws = e;
+                    break;
+                }
+            }
+            if (ws != null && ws.KeyValues.TryGetValue("gridsize", out var val))
+            {
+                var parts = val.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 3 &&
+                    float.TryParse(parts[0], out var x) &&
+                    float.TryParse(parts[1], out var y) &&
+                    float.TryParse(parts[2], out var z) &&
+                    x > 0f && y > 0f && z > 0f)
+                {
+                    return new[] { x, y, z };
+                }
+            }
+            return new[] { X, Y, Z };
+        }
     }
 
     public struct Vector3f

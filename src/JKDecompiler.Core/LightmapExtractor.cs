@@ -145,12 +145,13 @@ namespace JKDecompiler.Core
             };
             if (m0 != null)
             {
+                var steps = JkaBsp.GridSteps(data);
                 meta["gridDims"] = new
                 {
-                    w = GridDim(m0, 0),
-                    h = GridDim(m0, 1),
-                    v = GridDim(m0, 2),
-                    cellSteps = new[] { 64f, 64f, 128f }
+                    w = GridDim(m0, 0, steps),
+                    h = GridDim(m0, 1, steps),
+                    v = GridDim(m0, 2, steps),
+                    cellSteps = steps
                 };
             }
             File.WriteAllText(Path.Combine(outDir, "lightgrid.json"),
@@ -269,15 +270,16 @@ namespace JKDecompiler.Core
         }
 
         /// <summary>Grid dim along one axis (shared with LightRecovery).</summary>
-        internal static int GridDim(BspModel m0, int axis)
+        internal static int GridDim(BspModel m0, int axis, float[]? size = null)
         {
-            // mirrors R_LoadLightGrid in OpenJK tr_bsp.cpp (steps 64/64/128)
-            float[] size = { 64f, 64f, 128f };
+            // mirrors R_LoadLightGrid in OpenJK tr_bsp.cpp (default steps 64/64/128;
+            // overridable via the worldspawn gridsize key)
+            float[] s = size ?? new[] { 64f, 64f, 128f };
             float mn = axis == 0 ? m0.Mins.X : axis == 1 ? m0.Mins.Y : m0.Mins.Z;
             float mx = axis == 0 ? m0.Maxs.X : axis == 1 ? m0.Maxs.Y : m0.Maxs.Z;
-            float origin = size[axis] * (float)Math.Ceiling(mn / size[axis]);
-            float maxs = size[axis] * (float)Math.Floor(mx / size[axis]);
-            return (int)((maxs - origin) / size[axis]) + 1;
+            float origin = s[axis] * (float)Math.Ceiling(mn / s[axis]);
+            float maxs = s[axis] * (float)Math.Floor(mx / s[axis]);
+            return (int)((maxs - origin) / s[axis]) + 1;
         }
 
         private static void WriteBlockPng(byte[] data, string path)
