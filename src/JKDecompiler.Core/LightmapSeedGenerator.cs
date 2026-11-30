@@ -319,7 +319,7 @@ namespace JKDecompiler.Core
                 foreach (var (subPts, tag) in subClusters)
                 {
                     if (keptSeeds.Count >= MaxSeeds) break;
-                    var seed = FitCluster(subPts, tag);
+                    var seed = FitCluster(subPts, tag, d);
                     if (seed != null) keptSeeds.Add(seed);
                 }
             }
@@ -348,7 +348,11 @@ namespace JKDecompiler.Core
         private static void splitCluster(List<ClusterPoint> pts, string tag, int depth,
             List<(List<ClusterPoint>, string)> outList)
         {
-            if (depth >= 4) { outList.Add((pts, tag)); return; }
+            // One level of split is enough: re-splitting a segment along its
+            // new major axis (the x of the wall band) drops the seeds on the
+            // wall's 64u-wide fins — that is the wrong y/x placement this
+            // issue fixes. Segments go straight to the fit.
+            if (depth >= 1) { outList.Add((pts, tag)); return; }
             var core = pts.Where(p => p.B >= T_CORE).ToList();
             if (core.Count < MIN_CORE) { outList.Add((pts, tag)); return; }
             double extX = core.Max(p => p.World.X) - core.Min(p => p.World.X);
@@ -409,7 +413,7 @@ namespace JKDecompiler.Core
 
         /// <summary>Fit one (possibly split) cluster to a seed. Returns null if the
         /// fit fails (corr/L gate) or the post-fit split fires with no viable half.</summary>
-        private static GeneratedSeed? FitCluster(List<ClusterPoint> pts, string tag)
+        private static GeneratedSeed? FitCluster(List<ClusterPoint> pts, string tag, BspData d)
         {
             var core = pts.Where(p => p.B >= T_CORE).ToList();
             if (core.Count < MIN_CORE) return null;
@@ -439,6 +443,18 @@ namespace JKDecompiler.Core
             var ds = core.Select(p => Dist3D(p.World, x, y, z)).OrderBy(v => v).ToList();
             double p85 = ds[(int)(0.85 * (ds.Count - 1))];
             double R = Math.Min(MaxRadius, Math.Max(MinRadius, 1.15 * p85));
+
+            // Escape into free space BEFORE the descent: the default
+            // behind-wall start lands inside the wall's solid slab (the
+            // academy1 wall bands are 64u-wide fins — the apex sits inside one
+            // and the whole fit is meaningless, which is the wrong-y/x
+            // placement behind issue #106). Push it in-plane like the
+            // fit-lights loader does.
+            if (InWorldSolid(d, x, y, z))
+            {
+                var esc = EscapeFromSolid(d, new Vector3((float)x, (float)y, (float)z), apexNormal, R);
+                if (esc.HasValue) { x = esc.Value.X; y = esc.Value.Y; z = esc.Value.Z; }
+            }
 
             // ambient floor estimate: median dim-tail brightness
             var dim = pts.Where(p => p.B <= T_BRIGHT).Select(p => p.B).OrderBy(v => v).ToList();
@@ -472,7 +488,7 @@ namespace JKDecompiler.Core
                         double projN = dcx * apexNormal.X + dcy * apexNormal.Y + dcz * apexNormal.Z;
                         if (projN < InitHeight || projN > -2.0 * InitHeight) continue;
                         var (e2, L2) = ErrOf(pts, nx, ny, nz, R, floor);
-                        if (e2 < err - 0.1) { x = nx; y = ny; z = nz; err = e2; L = L2; improved = true; }
+                        if (e2 < err - 0.1 && !InWorldSolid(d, nx, ny, nz)) { x = nx; y = ny; z = nz; err = e2; L = L2; improved = true; }
                     }
                     foreach (var fR in new[] { 1.15, 0.87 })
                     {
@@ -481,6 +497,23 @@ namespace JKDecompiler.Core
                         var (e2, L2) = ErrOf(pts, x, y, z, R2, floor);
                         if (e2 < err - 0.1) { R = R2; err = e2; L = L2; improved = true; }
                     }
+                }
+            }
+
+            // Final escape: the descent can (rarely) walk the apex back into
+            // solid after the last accepted move. If no escape exists the
+            // seed is enclosed and dropped.
+            if (InWorldSolid(d, x, y, z))
+            {
+                var esc = EscapeFromSolid(d, new Vector3((float)x, (float)y, (float)z), apexNormal, R);
+                if (esc.HasValue)
+                {
+                    x = esc.Value.X; y = esc.Value.Y; z = esc.Value.Z;
+                    (err, L) = ErrOf(pts, x, y, z, R, floor);
+                }
+                else
+                {
+                    return null;
                 }
             }
 
@@ -559,8 +592,35 @@ namespace JKDecompiler.Core
                     double splitAt = (sortedCore[bestIdx].World[ext.axis] + sortedCore[bestIdx + 1].World[ext.axis]) / 2.0;
                     var a = pts.Where(p => p.World[ext.axis] <= splitAt).ToList();
                     var b = pts.Where(p => p.World[ext.axis] > splitAt).ToList();
-                    if (a.Count(p => p.B >= T_CORE) >= MIN_CORE) return FitCluster(a, tag + "a");
-                    if (b.Count(p => p.B >= T_CORE) >= MIN_CORE) return FitCluster(b, tag + "b");
+                    if (a.Count(p => p.B >= T_CORE) >= MIN_CORE) return FitCluster(a, tag + "a", d);
+                    if (b.Count(p => p.B >= T_CORE) >= MIN_CORE) return FitCluster(b, tag + "b", d);
+                }
+            }
+            return null;
+        }
+
+        private static bool InWorldSolid(BspData d, double x, double y, double z)
+            => LightFit.PointInWorldSolid(d, new Vector3((float)x, (float)y, (float)z));
+
+        /// <summary>Escape an in-solid apex by pushing it along the tangent
+        /// directions of its normal, radius-capped — the same escape the
+        /// fit-lights loader performs before keeping a seed. Returns null when
+        /// no escape exists.</summary>
+        private static Vector3? EscapeFromSolid(BspData d, Vector3 apex, Vector3 normal, double radius)
+        {
+            var n = normal.LengthSquared() > 0.25f ? Vector3.Normalize(normal) : Vector3.UnitZ;
+            var help = Math.Abs(n.Z) < 0.9f ? Vector3.UnitZ : Vector3.UnitX;
+            var u = Vector3.Normalize(Vector3.Cross(n, help));
+            var v = Vector3.Cross(n, u);
+            int cap = (int)Math.Min(512, Math.Max(16, radius));
+            for (int dir = 0; dir < 8; dir++)
+            {
+                double ang = dir * Math.PI / 4;
+                var dvec = u * (float)Math.Cos(ang) + v * (float)Math.Sin(ang);
+                for (int dd = 8; dd <= cap; dd += 8)
+                {
+                    var q = apex + dvec * dd;
+                    if (!LightFit.PointInWorldSolid(d, q)) return q;
                 }
             }
             return null;
