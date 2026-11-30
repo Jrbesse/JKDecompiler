@@ -41,6 +41,7 @@ namespace JKDecompiler.Core
         public bool GridValid;
         public string? GridNote;
         public int[] GridDims = { 0, 0, 0 };
+        public float[] GridSteps = { 64f, 64f, 128f };
         public Vector3 GridOrigin = Vector3.Zero;
         public int Corners;                 // world-grid corners (= lightarray length when valid)
         public int PaletteCells;
@@ -163,11 +164,12 @@ namespace JKDecompiler.Core
                 return res;
             }
 
-            float[] step = { 64f, 64f, 128f };
-            int W = LightmapExtractor.GridDim(m0, 0);
-            int H = LightmapExtractor.GridDim(m0, 1);
-            int V = LightmapExtractor.GridDim(m0, 2);
+            float[] step = JkaBsp.GridSteps(data);
+            int W = LightmapExtractor.GridDim(m0, 0, step);
+            int H = LightmapExtractor.GridDim(m0, 1, step);
+            int V = LightmapExtractor.GridDim(m0, 2, step);
             res.GridDims = new[] { W, H, V };
+            res.GridSteps = step;
             res.GridOrigin = new Vector3(
                 step[0] * (float)Math.Ceiling(m0.Mins.X / step[0]),
                 step[1] * (float)Math.Ceiling(m0.Mins.Y / step[1]),
@@ -181,7 +183,7 @@ namespace JKDecompiler.Core
             {
                 res.GridValid = false;
                 res.GridNote = $"lightarray length {data.LightArray.Data.Length} != grid dims " +
-                    $"{W}x{H}x{V} = {expected} (engine treats this as a warning and disables " +
+                    $"{W}x{H}x{V} = {expected} (at gridsize {step[0]:0.#}/{step[1]:0.#}/{step[2]:0.#}; engine treats this as a warning and disables " +
                     "dynamic grid lighting — no seeding possible)";
                 return res;
             }
@@ -870,10 +872,11 @@ namespace JKDecompiler.Core
                     float f = (float)(bestMag[col] / 255.0);
                     byte rr = (byte)(cr * f), gg = (byte)(cg * f), bb = (byte)(cb * f);
                     // grid corners start at GridOrigin (not the model mins): offset the column
-                    float px0 = (ix * 64f + (r.GridOrigin.X - minX)) * scale;
-                    float py0 = (iy * 64f + (r.GridOrigin.Y - minY)) * scale;
-                    float px1 = ((ix + 1) * 64f + (r.GridOrigin.X - minX)) * scale;
-                    float py1 = ((iy + 1) * 64f + (r.GridOrigin.Y - minY)) * scale;
+                    float stepX = r.GridSteps[0], stepY = r.GridSteps[1];
+                    float px0 = (ix * stepX + (r.GridOrigin.X - minX)) * scale;
+                    float py0 = (iy * stepY + (r.GridOrigin.Y - minY)) * scale;
+                    float px1 = ((ix + 1) * stepX + (r.GridOrigin.X - minX)) * scale;
+                    float py1 = ((iy + 1) * stepY + (r.GridOrigin.Y - minY)) * scale;
                     FillRect(img, W2, H2, px0, py0, px1, py1, rr, gg, bb);
                 }
             }
