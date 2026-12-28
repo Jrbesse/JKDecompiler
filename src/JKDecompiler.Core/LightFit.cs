@@ -73,6 +73,7 @@ namespace JKDecompiler.Core
                                                  // 103.29 probe vs 102.42 zero-light), so any margin
                                                  // below ~1.0 lets an empty/no-op set "pass"
         public int LightmapSize = 128;
+        public int Bounce = 0;           // q3map2 -light -bounce N (0 = omit flag, current behavior)
         public bool WriteJkaFormat = false; // emit 4-value JKA "light" L R G B keys instead of Q3 light+_color
         /// <summary>q3map_skyLight value for the fit/sky overlay — the sky-wash magnitude knob.</summary>
         public double SkyLightValue = SkyboxReconstruction.DefaultSkyLightValue;
@@ -1604,8 +1605,10 @@ namespace JKDecompiler.Core
             {
                 var (bspLog, bspCode) = RunQ3map2(new[] { "-bsp", Path.GetFileName(mapPath) }, dir);
                 if (bspCode != 0) { res.ExitCode = bspCode; res.Log = bspLog; return res; }
-                var (lightLog, lightCode) = RunQ3map2(
-                    new[] { "-light", "-lightmapsize", Options.LightmapSize.ToString(), baseName + ".bsp" }, dir);
+                var lightArgs = new List<string> { "-light", "-lightmapsize", Options.LightmapSize.ToString() };
+                if (Options.Bounce > 0) lightArgs.Add("-bounce");
+                if (Options.Bounce > 0) lightArgs.Add(Options.Bounce.ToString());
+                var (lightLog, lightCode) = RunQ3map2(lightArgs.Concat(new[] { baseName + ".bsp" }).ToArray(), dir);
                 res.Log = bspLog + "\n" + lightLog;
                 if (lightCode != 0) { res.ExitCode = lightCode; return res; }
                 if (!File.Exists(bspPath)) { res.ExitCode = 2; return res; }
@@ -2616,6 +2619,300 @@ namespace JKDecompiler.Core
                 vals.Add((c.R, c.G, c.B));
             }
             return vals;
+        }
+
+        /// <summary>
+        /// Offline field diagnosis: re-derive the fit's sample pairs and every
+        /// preserved single-light field from an existing fit scratch directory
+        /// (fit_probe + fit_sNNN BSPs) WITHOUT any new compiles, and report per
+        /// light whether its field is healthy (non-zero, sampled) and whether
+        /// it correlates with the original-minus-probe residual. This separates
+        /// "field never baked / never sampled" from "field healthy but target
+        /// mismatch" from "solver dropped a healthy field" — the three causes
+        /// a fit_report.json alone cannot distinguish.
+        /// </summary>
+        public static Dictionary<string, object?> DiagnoseScratch(BspData orig, string scratchRoot, string? reportPath)
+        {
+            var reader = new BspReader();
+            string probePath = Path.Combine(scratchRoot, "fit_probe", "fit_probe.bsp");
+            if (!File.Exists(probePath))
+                throw new FileNotFoundException($"no probe BSP at {probePath} — scratch dir must be a fit-lights scratch root", probePath);
+            var probe = reader.Read(probePath);
+            var origFaces = BuildSampleFaces(orig);
+            var probeFaces = BuildSampleFaces(probe);
+            var (pairs, unmatched, matched) = new LightFit("", "").BuildOrigPairs(orig, origFaces, probe, probeFaces);
+            var ambientVals = pairs.Select(p => (R: (double)p.CR, G: (double)p.CG, B: (double)p.CB)).ToList();
+            double ambientL1 = L1Error(pairs);
+
+            // original lightmap block statistics (all blocks, not just sampled faces)
+            long tex = 0; double sumR = 0, sumG = 0, sumB = 0; int maxByte = 0, gt200 = 0, gt128 = 0;
+            foreach (var lm in orig.Lightmaps)
+            {
+                for (int i = 0; i + 2 < lm.Data.Length; i += 3)
+                {
+                    sumR += lm.Data[i]; sumG += lm.Data[i + 1]; sumB += lm.Data[i + 2];
+                    maxByte = Math.Max(maxByte, Math.Max(lm.Data[i], Math.Max(lm.Data[i + 1], lm.Data[i + 2])));
+                    if (lm.Data[i] > 200 || lm.Data[i + 1] > 200 || lm.Data[i + 2] > 200) gt200++;
+                    if (lm.Data[i] > 128 || lm.Data[i + 1] > 128 || lm.Data[i + 2] > 128) gt128++;
+                    tex++;
+                }
+            }
+
+            // L1 split: matched points use the probe's real bake; unmatched use
+            // the local-ambient fill — if the split shows the fill dominating,
+            // pairing (not lighting) is the binding constraint.
+            double L1Subset(List<SamplePair> sub) => sub.Count > 0 ? L1Error(sub) : double.NaN;
+            var matchedPairs = pairs.Where(p => p.PFace >= 0).ToList();
+            var unmatchedPairs = pairs.Where(p => p.PFace < 0).ToList();
+            var unmatchedByShader = unmatchedPairs
+                .GroupBy(p => p.OfFace)
+                .Select(g => new { shader = g.Key >= 0 && g.Key < orig.Faces.Count && orig.Faces[g.Key].ShaderIndex >= 0 && orig.Faces[g.Key].ShaderIndex < orig.Shaders.Count ? orig.Shaders[orig.Faces[g.Key].ShaderIndex].Name : "", count = g.Count() })
+                .GroupBy(g => g.shader).Select(g => new { shader = g.Key, count = g.Sum(x => x.count) })
+                .OrderByDescending(g => g.count).Take(12).ToList();
+            // Residual structure on matched points only: is it a mis-scaled
+            // ambient (affine correction recovers most of it), a constant
+            // offset, or localized pools (concentrated by orig block)?
+            // Residual components: brightness the probe does NOT explain,
+            // grouped per original face in texel (Ou, Ov) space. If these are
+            // compact pools, residual-driven seeding is a viable new seed
+            // source; if they are face-sized, the residual is diffuse and no
+            // point-light seed source can fix it.
+            var residComponents = new List<Dictionary<string, object?>>();
+            {
+                const double residThr = 32.0;
+                var byFace = pairs.GroupBy(p => p.OfFace);
+                foreach (var fg in byFace)
+                {
+                    var bright = new HashSet<(int, int)>();
+                    double sumRes = 0; int nRes = 0;
+                    foreach (var p in fg)
+                    {
+                        double rm = ((p.OR - p.CR) + (p.OG - p.CG) + (p.OB - p.CB)) / 3.0;
+                        if (rm > residThr) { bright.Add(((int)Math.Round(p.Ou * 127), (int)Math.Round(p.Ov * 127))); sumRes += rm; nRes++; }
+                    }
+                    if (bright.Count < 30) continue;
+                    var seen = new HashSet<(int, int)>();
+                    foreach (var start in bright)
+                    {
+                        if (!seen.Add(start)) continue;
+                        var stack = new Stack<(int, int)>(); stack.Push(start);
+                        var comp = new List<(int, int)>();
+                        while (stack.Count > 0)
+                        {
+                            var cur = stack.Pop(); comp.Add(cur);
+                            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+                            {
+                                var nk = (cur.Item1 + dx, cur.Item2 + dy);
+                                if (bright.Contains(nk) && seen.Add(nk)) stack.Push(nk);
+                            }
+                        }
+                        if (comp.Count < 30) continue;
+                        residComponents.Add(new Dictionary<string, object?>
+                        {
+                            ["face"] = fg.Key, ["block"] = fg.First().OfBlock, ["texels"] = comp.Count,
+                            ["mean_resid"] = sumRes / Math.Max(1, nRes),
+                            ["texel_range_x"] = new[] { comp.Min(c => c.Item1), comp.Max(c => c.Item1) },
+                            ["texel_range_y"] = new[] { comp.Min(c => c.Item2), comp.Max(c => c.Item2) },
+                        });
+                    }
+                }
+            }
+            var residStats = new Dictionary<string, object?>();
+            {
+                double sw = 0, sOr = 0, sOg = 0, sOb = 0, sPr = 0, sPg = 0, sPb = 0;
+                double sPr2 = 0, sPg2 = 0, sPb2 = 0, sPrOr = 0, sPgOg = 0, sPbOb = 0;
+                int gt32 = 0, gt64 = 0, gt100 = 0; double mAbsR = 0, mAbsG = 0, mAbsB = 0;
+                var byBlock = new Dictionary<int, (double w, double err, double oR, double oG, double oB, double pR, double pG, double pB, int n)>();
+                foreach (var p in matchedPairs)
+                {
+                    double r = p.OR - p.CR, g = p.OG - p.CG, b = p.OB - p.CB;
+                    sw += p.Weight; sOr += p.Weight * p.OR; sOg += p.Weight * p.OG; sOb += p.Weight * p.OB;
+                    sPr += p.Weight * p.CR; sPg += p.Weight * p.CG; sPb += p.Weight * p.CB;
+                    sPr2 += p.Weight * p.CR * p.CR; sPg2 += p.Weight * p.CG * p.CG; sPb2 += p.Weight * p.CB * p.CB;
+                    sPrOr += p.Weight * p.CR * p.OR; sPgOg += p.Weight * p.CG * p.OG; sPbOb += p.Weight * p.CB * p.OB;
+                    mAbsR += p.Weight * Math.Abs(r); mAbsG += p.Weight * Math.Abs(g); mAbsB += p.Weight * Math.Abs(b);
+                    double m = Math.Max(Math.Abs(r), Math.Max(Math.Abs(g), Math.Abs(b)));
+                    if (m > 32) gt32++; if (m > 64) gt64++; if (m > 100) gt100++;
+                    var cur = byBlock.TryGetValue(p.OfBlock, out var e) ? e : (0, 0, 0, 0, 0, 0, 0, 0, 0);
+                    byBlock[p.OfBlock] = (cur.w + p.Weight, cur.err + p.Weight * (Math.Abs(r) + Math.Abs(g) + Math.Abs(b)),
+                        cur.oR + p.Weight * p.OR, cur.oG + p.Weight * p.OG, cur.oB + p.Weight * p.OB,
+                        cur.pR + p.Weight * p.CR, cur.pG + p.Weight * p.CG, cur.pB + p.Weight * p.CB, cur.n + 1);
+                }
+                // per-channel affine orig ≈ a*probe + b (weighted LS on matched), then L1 of the corrected probe
+                double AffA(double sX, double sY, double sX2, double sXY) => sw > 0 && (sw * sX2 - sX * sX) > 1e-12 ? (sw * sXY - sX * sY) / (sw * sX2 - sX * sX) : 1.0;
+                var affA = new[] { AffA(sPr, sOr, sPr2, sPrOr), AffA(sPg, sOg, sPg2, sPgOg), AffA(sPb, sOb, sPb2, sPbOb) };
+                var affB = new[] { (sOr - affA[0] * sPr) / sw, (sOg - affA[1] * sPg) / sw, (sOb - affA[2] * sPb) / sw };
+                double constL1 = 0, affL1 = 0;
+                foreach (var p in matchedPairs)
+                {
+                    constL1 += p.Weight * (Math.Abs(p.OR - (p.CR + (sOr / sw - sPr / sw))) + Math.Abs(p.OG - (p.CG + (sOg / sw - sPg / sw))) + Math.Abs(p.OB - (p.CB + (sOb / sw - sPb / sw))));
+                    affL1 += p.Weight * (Math.Abs(p.OR - (affA[0] * p.CR + affB[0])) + Math.Abs(p.OG - (affA[1] * p.CG + affB[1])) + Math.Abs(p.OB - (affA[2] * p.CB + affB[2])));
+                }
+                residStats["affine_per_channel_a"] = affA;
+                residStats["affine_per_channel_b"] = affB;
+                residStats["matched_L1_after_per_channel_constant"] = constL1 / sw;
+                residStats["matched_L1_after_per_channel_affine"] = affL1 / sw;
+                residStats["matched_mean_orig"] = new[] { sOr / sw, sOg / sw, sOb / sw };
+                residStats["matched_mean_probe"] = new[] { sPr / sw, sPg / sw, sPb / sw };
+                residStats["matched_mean_abs_resid"] = new[] { mAbsR / sw, mAbsG / sw, mAbsB / sw };
+                residStats["frac_matched_any_resid_gt32"] = (double)gt32 / matchedPairs.Count;
+                residStats["frac_matched_any_resid_gt64"] = (double)gt64 / matchedPairs.Count;
+                residStats["frac_matched_any_resid_gt100"] = (double)gt100 / matchedPairs.Count;
+                double totalErr = byBlock.Values.Sum(v => v.err);
+                residStats["resid_by_orig_block_top12"] = byBlock
+                    .Select(kv => new Dictionary<string, object?> { ["block"] = kv.Key, ["points"] = kv.Value.n,
+                        ["share_of_matched_err"] = totalErr > 0 ? kv.Value.err / totalErr : 0.0,
+                        ["mean_orig"] = new[] { kv.Value.oR / kv.Value.w, kv.Value.oG / kv.Value.w, kv.Value.oB / kv.Value.w },
+                        ["mean_probe"] = new[] { kv.Value.pR / kv.Value.w, kv.Value.pG / kv.Value.w, kv.Value.pB / kv.Value.w } })
+                    .OrderByDescending(d => (double)d["share_of_matched_err"]!).Take(12).ToList();
+            }
+            var unmatchedByFace = pairs.Where(p => p.PFace < 0).GroupBy(p => p.OfFace)
+                .Select(g => new { face = g.Key, block = g.First().OfBlock, count = g.Count() })
+                .OrderByDescending(g => g.count).Take(15).ToList();
+
+            // sky wash: probe minus no-sky probe (same alignment check as Fit)
+            Dictionary<string, object?>? wash = null;
+            string noskyPath = Path.Combine(scratchRoot, "fit_probe_nosky", "fit_probe_nosky.bsp");
+            if (File.Exists(noskyPath))
+            {
+                var nosky = reader.Read(noskyPath);
+                var (npairs, _, _) = new LightFit("", "").BuildOrigPairs(orig, origFaces, nosky, BuildSampleFaces(nosky));
+                bool aligned = npairs.Count == pairs.Count && npairs.Zip(pairs).All(z => Math.Abs(z.First.X - z.Second.X) < 1e-4);
+                if (aligned)
+                {
+                    int nz = 0; double maxW = 0, sumW = 0;
+                    foreach (var z in pairs.Zip(npairs))
+                    {
+                        double m = Math.Max(Math.Abs(z.First.CR - z.Second.CR),
+                            Math.Max(Math.Abs(z.First.CG - z.Second.CG), Math.Abs(z.First.CB - z.Second.CB)));
+                        if (m > 1) { nz++; sumW += (Math.Abs(z.First.CR - z.Second.CR) + Math.Abs(z.First.CG - z.Second.CG) + Math.Abs(z.First.CB - z.Second.CB)) / 3.0; }
+                        maxW = Math.Max(maxW, m);
+                    }
+                    wash = new Dictionary<string, object?> { ["points_gt1"] = nz, ["max"] = maxW,
+                        ["mean_where_gt1"] = nz > 0 ? sumW / nz : 0.0,
+                        ["nosky_ambient_L1"] = L1Error(npairs) };
+                }
+                else wash = new Dictionary<string, object?> { ["aligned"] = false, ["noskyPairs"] = npairs.Count, ["probePairs"] = pairs.Count };
+            }
+
+            // optional names/seed positions from the fit report (fit_sNNN order = lights order)
+            var reportLights = new List<Dictionary<string, object?>>();
+            if (!string.IsNullOrEmpty(reportPath) && File.Exists(reportPath))
+            {
+                var doc = JsonDocument.Parse(File.ReadAllText(reportPath));
+                foreach (var el in doc.RootElement.GetProperty("lights").EnumerateArray())
+                {
+                    var sp = el.GetProperty("seedPos");
+                    reportLights.Add(new Dictionary<string, object?>
+                    {
+                        ["name"] = el.GetProperty("name").GetString(),
+                        ["seedPos"] = new[] { sp[0].GetDouble(), sp[1].GetDouble(), sp[2].GetDouble() },
+                        ["radius"] = el.GetProperty("radius").GetDouble(),
+                        ["reportDeltaE"] = el.GetProperty("deltaE").GetDouble(),
+                        ["reportDropReason"] = el.GetProperty("dropReason").GetString(),
+                    });
+                }
+            }
+
+            var diag = new LightFit("", "");
+            var singles = new List<Dictionary<string, object?>>();
+            int si = 0;
+            while (true)
+            {
+                string spath = Path.Combine(scratchRoot, $"fit_s{si:D3}", $"fit_s{si:D3}.bsp");
+                if (!File.Exists(spath)) break;
+                var cand = reader.Read(spath);
+                var have = new bool[pairs.Count];
+                var raw = diag.SampleCandidate(cand, BuildSampleFaces(cand), pairs, have);
+                var field = new List<(double R, double G, double B)>(pairs.Count);
+                for (int q = 0; q < pairs.Count; q++)
+                    field.Add(have[q] ? (raw[q].R - ambientVals[q].R, raw[q].G - ambientVals[q].G, raw[q].B - ambientVals[q].B) : (0.0, 0.0, 0.0));
+
+                int haveCount = have.Count(h => h);
+                double fMax = 0; int gt1 = 0, gt8 = 0, gt32 = 0, neg = 0;
+                double sumProd = 0, sumS2 = 0, sumT2 = 0, wsum = 0;
+                for (int qi = 0; qi < pairs.Count; qi++)
+                {
+                    var p = pairs[qi]; var f = field[qi];
+                    double m = Math.Max(Math.Abs(f.R), Math.Max(Math.Abs(f.G), Math.Abs(f.B)));
+                    fMax = Math.Max(fMax, m);
+                    if (m > 1) gt1++; if (m > 8) gt8++; if (m > 32) gt32++;
+                    if (m > 1 && (f.R < -1 || f.G < -1 || f.B < -1)) neg++;
+                    double s = (f.R + f.G + f.B) / 3.0;
+                    double t = ((p.OR - ambientVals[qi].R) + (p.OG - ambientVals[qi].G) + (p.OB - ambientVals[qi].B)) / 3.0;
+                    sumProd += p.Weight * s * t; sumS2 += p.Weight * s * s; sumT2 += p.Weight * t * t; wsum += p.Weight;
+                }
+                // rank-1 optimal single-light L1 (the best this field can do alone, at its best scale)
+                var basis = BuildBasis(field);
+                double num = 0, den = 0;
+                for (int id = 0; id < pairs.Count; id++)
+                {
+                    var p = pairs[id];
+                    double dot = (p.OR - ambientVals[id].R) * basis.VR + (p.OG - ambientVals[id].G) * basis.VG + (p.OB - ambientVals[id].B) * basis.VB;
+                    num += p.Weight * basis.G[id] * dot; den += p.Weight * basis.G[id] * basis.G[id];
+                }
+                double bestScale = den > 1e-12 ? Math.Max(0, num / den) : 0.0;
+                var model = new List<(double R, double G, double B)>(pairs.Count);
+                for (int id = 0; id < pairs.Count; id++)
+                {
+                    double s = bestScale * basis.G[id];
+                    model.Add((ambientVals[id].R + s * basis.VR, ambientVals[id].G + s * basis.VG, ambientVals[id].B + s * basis.VB));
+                }
+                // matched-only correlation: unmatched points carry field 0 and a
+                // fill ambient, so they can only dilute the correlation.
+                double mProd = 0, mS2 = 0, mT2 = 0;
+                for (int id = 0; id < pairs.Count; id++)
+                {
+                    if (pairs[id].PFace < 0) continue;
+                    double s = (field[id].R + field[id].G + field[id].B) / 3.0;
+                    double t = ((pairs[id].OR - ambientVals[id].R) + (pairs[id].OG - ambientVals[id].G) + (pairs[id].OB - ambientVals[id].B)) / 3.0;
+                    mProd += pairs[id].Weight * s * t; mS2 += pairs[id].Weight * s * s; mT2 += pairs[id].Weight * t * t;
+                }
+                double matchedCorr = mS2 > 1e-12 && mT2 > 1e-12 ? mProd / Math.Sqrt(mS2 * mT2) : 0.0;
+                var entry = new Dictionary<string, object?>
+                {
+                    ["index"] = si, ["name"] = reportLights.Count > si ? reportLights[si]["name"] : $"fit_s{si:D3}",
+                    ["blocks"] = cand.Lightmaps.Count, ["haveFrac"] = pairs.Count > 0 ? (double)haveCount / pairs.Count : 0.0,
+                    ["fieldMax"] = fMax, ["points_gt1"] = gt1, ["points_gt8"] = gt8, ["points_gt32"] = gt32,
+                    ["negativePoints"] = neg,
+                    ["corr_scalar"] = sumS2 > 1e-12 && sumT2 > 1e-12 ? sumProd / Math.Sqrt(sumS2 * sumT2) : 0.0,
+                    ["corr_matched_only"] = matchedCorr,
+                    ["rank1_bestScale"] = bestScale, ["rank1_best_L1"] = L1Of(pairs, model),
+                    ["ambient_L1"] = ambientL1,
+                };
+                if (reportLights.Count > si) foreach (var kv in reportLights[si]) entry["report_" + kv.Key] = kv.Value;
+                singles.Add(entry);
+                si++;
+            }
+
+            return new Dictionary<string, object?>
+            {
+                ["origBsp"] = orig.FileLength.ToString(),
+                ["origFaces"] = origFaces.Count, ["origLightmaps"] = orig.Lightmaps.Count,
+                ["probeLightmaps"] = probe.Lightmaps.Count,
+                ["pairs"] = pairs.Count, ["matched"] = matched, ["unmatched"] = unmatched,
+                ["ambientOnly_L1"] = ambientL1,
+                ["ambient_L1_matched"] = L1Subset(matchedPairs),
+                ["ambient_L1_unmatched"] = L1Subset(unmatchedPairs),
+                ["unmatchedByShader_top12"] = unmatchedByShader.Select(g => new Dictionary<string, object?> { ["shader"] = g.shader, ["count"] = g.count }).ToList(),
+                ["origLightmapStats"] = new Dictionary<string, object?>
+                {
+                    ["texels"] = tex, ["mean"] = new[] { sumR / Math.Max(1, tex), sumG / Math.Max(1, tex), sumB / Math.Max(1, tex) },
+                    ["max"] = maxByte, ["frac_any_channel_gt200"] = tex > 0 ? (double)gt200 / tex : 0.0,
+                    ["frac_any_channel_gt128"] = tex > 0 ? (double)gt128 / tex : 0.0,
+                },
+                ["unmatchedByFace_top15"] = unmatchedByFace.Select(g => new Dictionary<string, object?>
+                {
+                    ["face"] = g.face, ["block"] = g.block, ["count"] = g.count,
+                    ["shader"] = g.face >= 0 && g.face < orig.Faces.Count && orig.Faces[g.face].ShaderIndex >= 0 && orig.Faces[g.face].ShaderIndex < orig.Shaders.Count
+                        ? orig.Shaders[orig.Faces[g.face].ShaderIndex].Name : "",
+                }).ToList(),
+                ["residual_matched"] = residStats,
+                ["residual_components_gt32"] = residComponents.OrderByDescending(c => (int)c["texels"]!).Take(40).ToList(),
+                ["residual_component_count"] = residComponents.Count,
+                ["skyWash"] = wash,
+                ["singles"] = singles,
+            };
         }
 
         static double L1Of(List<SamplePair> pairs, List<(double R, double G, double B)> vals)

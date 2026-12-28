@@ -26,6 +26,7 @@ static class RunCli
                 case "recover-lights": return RecoverLights(args);
                 case "fit-lights": return FitLights(args);
                 case "mkseeds": return MkSeeds(args);
+                case "diag-fields": return DiagFields(args);
                 default: PrintUsage(); return 2;
             }
         }
@@ -202,7 +203,7 @@ static class RunCli
     /// </summary>
     private static int FitLights(string[] args)
     {
-        var pos = SplitPositional(args, new[] { "--max-seeds", "--parallel", "--pos-step", "--lm-size", "--seeds", "--sky-value", "--sun-intensity", "--sun-degrees", "--sun-elevation" });
+        var pos = SplitPositional(args, new[] { "--max-seeds", "--parallel", "--pos-step", "--lm-size", "--seeds", "--sky-value", "--sun-intensity", "--sun-degrees", "--sun-elevation", "--bounce" });
         if (pos.Length < 5)
         {
             Console.Error.WriteLine("usage: jkdecompiler fit-lights <orig.bsp> <base.map> <q3map2-binary> <game-dir> <outdir> [scratch-dir]");
@@ -227,6 +228,7 @@ static class RunCli
             PosStep = OptF(args, "--pos-step", 8f),
             WriteJkaFormat = args.Any(a => a == "--jka-format"),
             LightmapSize = OptI(args, "--lm-size", 128),
+            Bounce = OptI(args, "--bounce", 0),
             SkyLightValue = OptF(args, "--sky-value", (float)SkyboxReconstruction.DefaultSkyLightValue),
             SunIntensity = OptF(args, "--sun-intensity", 0f),
             SunDegrees = OptF(args, "--sun-degrees", 120f),
@@ -385,6 +387,28 @@ static class RunCli
             Console.WriteLine($"  {s.Name}: pos=({s.Position.X:0.#} {s.Position.Y:0.#} {s.Position.Z:0.#}) " +
                 $"r={s.Radius} color=({(int)s.Color.X} {(int)s.Color.Y} {(int)s.Color.Z})");
         return seeds.Count > 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Offline field diagnosis against a preserved fit-lights scratch root —
+    /// re-derives pairs + single-light fields from fit_probe/fit_sNNN BSPs,
+    /// no new compiles. Usage: diag-fields &lt;orig.bsp&gt; &lt;scratch&gt; &lt;out.json&gt; [fit_report.json]
+    /// </summary>
+    private static int DiagFields(string[] args)
+    {
+        if (args.Length < 4)
+        {
+            Console.Error.WriteLine("usage: jkdecompiler diag-fields <orig.bsp> <scratch-dir> <out.json> [fit_report.json]");
+            Console.Error.WriteLine("  offline: re-derive sample pairs + single-light fields from preserved fit scratch (no compiles)");
+            return 2;
+        }
+        if (!File.Exists(args[1])) { Console.Error.WriteLine($"bsp not found: {args[1]}"); return 2; }
+        var d = new BspReader().Read(args[1]);
+        var diag = LightFit.DiagnoseScratch(d, args[2], args.Length > 4 ? args[4] : null);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(args[3]))!);
+        File.WriteAllText(args[3], JsonSerializer.Serialize(diag, new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"{Path.GetFileName(args[1])}: pairs={diag["pairs"]} matched={diag["matched"]} unmatched={diag["unmatched"]} ambient_L1={diag["ambientOnly_L1"]} singles={((System.Collections.IEnumerable)diag["singles"]!).Cast<object>().Count()} → {args[3]}");
+        return 0;
     }
 
     private static void PrintUsage()
