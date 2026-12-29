@@ -482,7 +482,7 @@ namespace JKDecompiler.Core
                     return;
                 }
 
-                var (level, lowerBound, saturated, consistency, estRadius) = EstimateLevelAndRadius(s, L);
+                var (level, lowerBound, saturated, consistency) = EstimateLevel(s, L);
                 // Direction-field agreement: a true point light's grid
                 // directions are normalize(L - P) within byte quantization
                 // (~1-2 deg). Virtual lens/noise apexes only converge
@@ -505,7 +505,7 @@ namespace JKDecompiler.Core
                     Color = new Vector3(color.X, color.Y, color.Z),
                     Level = level,
                     LevelLowerBound = lowerBound,
-                    Radius = estRadius,
+                    Radius = Radius,
                     Style = DominantStyle(s),
                     CellCount = s.Count,
                     RayDistMedian = rayMed,
@@ -677,53 +677,6 @@ namespace JKDecompiler.Core
                 return ((int)Math.Round(v), Math.Max(lowerBound, (int)Math.Round(v)), satCount == vals.Count, consistency);
             }
             return (null, lowerBound, satCount > 0 || vals.Count == 0, 1);
-        }
-
-        /// <summary>
-        /// Level + radius jointly from evidence: under JKA quadratic
-        /// falloff m = (level/255)·(1 − (d/r)²), so for the true r the
-        /// implied levels 255·m/(1 − (d/r)²) are constant. Search r
-        /// log-spaced 128..4096 and pick the minimizer of IQR/median;
-        /// prefer the default Radius unless another r is ≥10% tighter.
-        /// (The old fixed-1024 estimate zeroes the field outside 1024 and
-        /// over-brightens inside a smaller true radius — both kill
-        /// field↔residual correlation even at a perfect position.)
-        /// </summary>
-        private (int? Level, int LowerBound, bool Saturated, double Consistency, int Radius) EstimateLevelAndRadius(List<Sample> s, Vector3 L)
-        {
-            (double score, int r, int? level, int lb, bool sat) Eval(int r)
-            {
-                var vals = new List<double>();
-                double lb = 0; int satCount = 0;
-                foreach (var x in s)
-                {
-                    float d = Vector3.Distance(L, x.Pos);
-                    double dr = d / (double)r;
-                    double atten = Math.Max(0.0, 1.0 - dr * dr);
-                    if (atten < 0.05) continue;
-                    float m = Math.Max(x.R, Math.Max(x.G, x.B));
-                    if (m >= 255f) { satCount++; lb = Math.Max(lb, 255.0 / atten); continue; }
-                    vals.Add(255.0 * m / atten);
-                }
-                if (vals.Count < 6) return (double.MaxValue, r, null, (int)Math.Round(lb), true);
-                vals.Sort();
-                double med = vals[vals.Count / 2];
-                double iqr = vals[(int)(vals.Count * 0.75)] - vals[(int)(vals.Count * 0.25)];
-                double score = med > 0 ? iqr / med : double.MaxValue;
-                int? level = vals.Count >= 3 ? (int)Math.Round(Math.Clamp(med, LevelMin, LevelMax)) : null;
-                return (score, r, level, (int)Math.Round(lb), satCount == vals.Count);
-            }
-            var def = Eval(Radius);
-            double bestScore = def.score; int bestR = Radius;
-            int? bestLevel = def.level; int bestLb = def.lb; bool bestSat = def.sat;
-            for (double r = 128.0; r <= 4096.0; r *= 1.15)
-            {
-                int ri = (int)Math.Round(r);
-                if (ri == Radius) continue;
-                var e = Eval(ri);
-                if (e.score < bestScore * 0.90) { bestScore = e.score; bestR = ri; bestLevel = e.level; bestLb = e.lb; bestSat = e.sat; }
-            }
-            return (bestLevel, Math.Max(bestLb, bestLevel ?? 0), bestSat, bestScore == double.MaxValue ? 1 : bestScore, bestR);
         }
 
         private Vector3 IterateApex(List<Sample> s, Vector3 L, float mapExtent, out bool diverged)

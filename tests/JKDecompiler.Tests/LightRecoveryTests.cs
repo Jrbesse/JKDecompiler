@@ -33,27 +33,6 @@ public class LightRecoveryTests
     }
 
     [Fact]
-    public void EstimatesDistinctRadii()
-    {
-        var data = SyntheticMap.BuildLightRecoveryRadii();
-        var r = new LightRecovery().Recover(data);
-        Assert.True(r.GridValid, r.GridNote);
-        var truth = new[]
-        {
-            (Pos: new Vector3(768, 2304, 300), Radius: 512),
-            (Pos: new Vector3(1856, 1216, 280), Radius: 2048),
-        };
-        foreach (var t in truth)
-        {
-            var best = r.Lights.OrderBy(l => Vector3.Distance(l.Position, t.Pos)).First();
-            float dist = Vector3.Distance(best.Position, t.Pos);
-            Assert.True(dist <= 160f, $"truth {t.Pos} nearest candidate {best.Position} off by {dist:F1}");
-            Assert.True(best.Radius >= t.Radius * 0.8f && best.Radius <= t.Radius * 1.25f,
-                $"truth radius {t.Radius} at {t.Pos} estimated {best.Radius}");
-        }
-    }
-
-    [Fact]
     public void RecoversBothSyntheticLights()
     {
         var data = SyntheticMap.BuildLightRecovery();
