@@ -1838,6 +1838,7 @@ namespace JKDecompiler.Core
                         SeedName = s.Name,
                         SeedPosition = s.Position,
                         Position = s.Position,
+                        Radius = s.Radius,
                         Style = s.Style,
                         Scale = new[]
                         {

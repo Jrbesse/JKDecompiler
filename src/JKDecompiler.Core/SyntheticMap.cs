@@ -16,6 +16,7 @@ namespace JKDecompiler.Core
         public int Level;
         public Vector3 ColorNorm;
         public int Style;
+        public int Radius;
     }
 
     /// <summary>
@@ -44,7 +45,13 @@ namespace JKDecompiler.Core
     /// direction (NormalToLatLong). Corners with no contribution carry
     /// styles[0] = 0xff (LS_LSNONE).
     /// </summary>
-    public static BspData BuildLightRecovery()
+    public static BspData BuildLightRecovery() => BuildLightRecoveryWithRadii(1024, 1024);
+
+    /// <summary>Synthetic lightgrid with two lights at distinct radii (512 / 2048)
+    /// — exercises stage-1 radius estimation (BuildLightRecovery uses 1024/1024).</summary>
+    public static BspData BuildLightRecoveryRadii() => BuildLightRecoveryWithRadii(512, 2048);
+
+    private static BspData BuildLightRecoveryWithRadii(int radius0, int radius1)
     {
         var d = new BspData();
         d.RawEntities = "{\n\"classname\" \"worldspawn\"\n}\n";
@@ -60,14 +67,13 @@ namespace JKDecompiler.Core
 
         var lights = new[]
         {
-            new VLight { Pos = new Vector3(768, 2304, 300), Level = 4000,
+            new VLight { Pos = new Vector3(768, 2304, 300), Level = 4000, Radius = radius0,
                 ColorNorm = new Vector3(1f, 160f/255f, 80f/255f), Style = 0 },
-            new VLight { Pos = new Vector3(1856, 1216, 280), Level = 3000,
+            new VLight { Pos = new Vector3(1856, 1216, 280), Level = 3000, Radius = radius1,
                 ColorNorm = new Vector3(120f/255f, 180f/255f, 1f), Style = 1 },
         };
 
         const int W = 48, H = 48, V = 4;
-        const int Radius = 1024;
         const int Inhibit = 64;
         var palette = new List<byte[]>();
         var paletteIndex = new Dictionary<byte[], int>();
@@ -86,8 +92,8 @@ namespace JKDecompiler.Core
                 var L = lights[li];
                 var to = L.Pos - P;
                 float dist = Vector3.Distance(P, L.Pos);
-                if (dist < Inhibit || dist >= Radius) continue;
-                double dr = dist / (double)Radius;
+                if (dist < Inhibit || dist >= L.Radius) continue;
+                double dr = dist / (double)L.Radius;
                 float atten = (float)Math.Max(0.0, 1.0 - dr * dr);
                 var c = L.ColorNorm * (L.Level / 255f) * atten;
                 contribs.Add((c, to / dist, L.Style));
