@@ -2724,6 +2724,27 @@ namespace JKDecompiler.Core
                     }
                 }
             }
+            // Normal-bucketed residual: is the missing light sky-like
+            // (up-facing only) or diffuse/area-like (all orientations)?
+            var normalByFace = new Dictionary<int, (double X, double Y, double Z)>();
+            foreach (var sf in origFaces) normalByFace[sf.FaceIndex] = sf.Normal;
+            var nbAcc = new Dictionary<string, (int n, double or_, double og, double ob, double pr, double pg, double pb, double l1)>();
+            foreach (var p in pairs)
+            {
+                if (!normalByFace.TryGetValue(p.OfFace, out var nn)) continue;
+                string key = nn.Z > 0.7 ? "up" : nn.Z < -0.7 ? "down" : "side";
+                var a = nbAcc.TryGetValue(key, out var v) ? v : (0, 0, 0, 0, 0, 0, 0, 0);
+                nbAcc[key] = (a.n + 1, a.or_ + p.OR, a.og + p.OG, a.ob + p.OB, a.pr + p.CR, a.pg + p.CG, a.pb + p.CB,
+                    a.l1 + (Math.Abs(p.OR - p.CR) + Math.Abs(p.OG - p.CG) + Math.Abs(p.OB - p.CB)) / 3.0);
+            }
+            var normalBuckets = nbAcc.ToDictionary(kv => kv.Key, kv =>
+            {
+                var a = kv.Value;
+                return new Dictionary<string, object?> { ["count"] = a.n,
+                    ["mean_orig"] = new[] { a.or_ / a.n, a.og / a.n, a.ob / a.n },
+                    ["mean_probe"] = new[] { a.pr / a.n, a.pg / a.n, a.pb / a.n },
+                    ["L1"] = a.l1 / a.n };
+            });
             var residStats = new Dictionary<string, object?>();
             {
                 double sw = 0, sOr = 0, sOg = 0, sOb = 0, sPr = 0, sPg = 0, sPb = 0;
@@ -2916,6 +2937,7 @@ namespace JKDecompiler.Core
                         ? orig.Shaders[orig.Faces[g.face].ShaderIndex].Name : "",
                 }).ToList(),
                 ["residual_matched"] = residStats,
+                ["normal_buckets"] = normalBuckets,
                 ["residual_components_gt32"] = residComponents.OrderByDescending(c => (int)c["texels"]!).Take(40).ToList(),
                 ["residual_component_count"] = residComponents.Count,
                 ["skyWash"] = wash,
