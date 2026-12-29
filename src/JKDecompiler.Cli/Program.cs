@@ -203,7 +203,7 @@ static class RunCli
     /// </summary>
     private static int FitLights(string[] args)
     {
-        var pos = SplitPositional(args, new[] { "--max-seeds", "--parallel", "--pos-step", "--lm-size", "--seeds", "--sky-value", "--sun-intensity", "--sun-degrees", "--sun-elevation", "--bounce" });
+        var pos = SplitPositional(args, new[] { "--max-seeds", "--parallel", "--pos-step", "--lm-size", "--seeds", "--sky-value", "--sky-iterations", "--sky-sample-color", "--surfacelight", "--sun-intensity", "--sun-degrees", "--sun-elevation", "--bounce" });
         if (pos.Length < 5)
         {
             Console.Error.WriteLine("usage: jkdecompiler fit-lights <orig.bsp> <base.map> <q3map2-binary> <game-dir> <outdir> [scratch-dir]");
@@ -230,6 +230,9 @@ static class RunCli
             LightmapSize = OptI(args, "--lm-size", 128),
             Bounce = OptI(args, "--bounce", 0),
             SkyLightValue = OptF(args, "--sky-value", (float)SkyboxReconstruction.DefaultSkyLightValue),
+            SkyIterations = OptI(args, "--sky-iterations", 16),
+            SkySampleColor = OptI(args, "--sky-sample-color", 1),
+            SurfaceLight = OptF(args, "--surfacelight", 0f),
             SunIntensity = OptF(args, "--sun-intensity", 0f),
             SunDegrees = OptF(args, "--sun-degrees", 120f),
             SunElevation = OptF(args, "--sun-elevation", 40f),

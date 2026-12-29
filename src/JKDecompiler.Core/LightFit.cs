@@ -77,6 +77,12 @@ namespace JKDecompiler.Core
         public bool WriteJkaFormat = false; // emit 4-value JKA "light" L R G B keys instead of Q3 light+_color
         /// <summary>q3map_skyLight value for the fit/sky overlay — the sky-wash magnitude knob.</summary>
         public double SkyLightValue = SkyboxReconstruction.DefaultSkyLightValue;
+        /// <summary>q3map_skyLight iterations (suns per shell; photons/sun = value / numSuns).</summary>
+        public int SkyIterations = 16;
+        /// <summary>q3map_surfacelight value for the fit/sky overlay (0 = none).</summary>
+        public double SurfaceLight = 0;
+        /// <summary>q3map_skyLight sample_color flag (1 = sample sun colors from the sky image).</summary>
+        public int SkySampleColor = 1;
         /// <summary>Directional sun intensity for the fit/sky overlay (0 = no sun key — back-compat).</summary>
         public double SunIntensity = 0;
         /// <summary>Sun azimuth in degrees — 0 = from the east, 90 = north (JKA convention).</summary>
@@ -1862,7 +1868,8 @@ namespace JKDecompiler.Core
                 (baseText, skyRetextured) = SkyboxReconstruction.RetextureSky(strippedText, skyTextures);
                 string shaderPath = SkyboxReconstruction.InstallShader(GameDir,
                     SkyboxReconstruction.SkyImageBase(origBsp), Options.SkyLightValue,
-                    Options.SunIntensity, Options.SunDegrees, Options.SunElevation);
+                    Options.SunIntensity, Options.SunDegrees, Options.SunElevation,
+                    1.0, 0.54, 0.629, Options.SkyIterations, Options.SurfaceLight, Options.SkySampleColor);
                 Console.Error.WriteLine($"[sky] re-textured {skyRetextured} sky sides " +
                     $"({string.Join(", ", skyTextures)}) → {SkyboxReconstruction.TextureName}, shader {shaderPath} (" +
                     (Options.SunIntensity > 0 ? $"sun {Options.SunIntensity:0.##} @ {Options.SunDegrees:0.##}°/{Options.SunElevation:0.##}°" : $"skyLight {Options.SkyLightValue:0.##}") + ")");
@@ -2780,16 +2787,17 @@ namespace JKDecompiler.Core
                 bool aligned = npairs.Count == pairs.Count && npairs.Zip(pairs).All(z => Math.Abs(z.First.X - z.Second.X) < 1e-4);
                 if (aligned)
                 {
-                    int nz = 0; double maxW = 0, sumW = 0;
+                    int nz = 0; double maxW = 0, sumW = 0, sumWr = 0, sumWg = 0, sumWb = 0;
                     foreach (var z in pairs.Zip(npairs))
                     {
-                        double m = Math.Max(Math.Abs(z.First.CR - z.Second.CR),
-                            Math.Max(Math.Abs(z.First.CG - z.Second.CG), Math.Abs(z.First.CB - z.Second.CB)));
-                        if (m > 1) { nz++; sumW += (Math.Abs(z.First.CR - z.Second.CR) + Math.Abs(z.First.CG - z.Second.CG) + Math.Abs(z.First.CB - z.Second.CB)) / 3.0; }
+                        double dr = z.First.CR - z.Second.CR, dg = z.First.CG - z.Second.CG, db = z.First.CB - z.Second.CB;
+                        double m = Math.Max(Math.Abs(dr), Math.Max(Math.Abs(dg), Math.Abs(db)));
+                        if (m > 1) { nz++; sumW += (Math.Abs(dr) + Math.Abs(dg) + Math.Abs(db)) / 3.0; sumWr += dr; sumWg += dg; sumWb += db; }
                         maxW = Math.Max(maxW, m);
                     }
                     wash = new Dictionary<string, object?> { ["points_gt1"] = nz, ["max"] = maxW,
                         ["mean_where_gt1"] = nz > 0 ? sumW / nz : 0.0,
+                        ["mean_rgb_where_gt1"] = nz > 0 ? new[] { sumWr / nz, sumWg / nz, sumWb / nz } : new double[3],
                         ["nosky_ambient_L1"] = L1Error(npairs) };
                 }
                 else wash = new Dictionary<string, object?> { ["aligned"] = false, ["noskyPairs"] = npairs.Count, ["probePairs"] = pairs.Count };
