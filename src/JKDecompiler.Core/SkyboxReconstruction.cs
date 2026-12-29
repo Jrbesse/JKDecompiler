@@ -58,7 +58,15 @@ public static class SkyboxReconstruction
     /// the fit's residual gain tells you how far off it is. Re-tune via
     /// --sky-value.
     /// </summary>
-    public const double DefaultSkyLightValue = 130;
+    /// <summary>
+    /// Default q3map_skyLight value for the fit/sky overlay. Measured
+    /// optimum on all three SP fixtures (probe-only, ambient-only L1):
+    /// t1_sour 130→180.20, 750→165.59; academy1 103.47→84.04;
+    /// vjun1 226.15 (sky 150)→217.90. Peak 750-1000, degrading past
+    /// 1000. This is a wash-energy calibration only — it does not make
+    /// the fit gate pass on diffuse maps (see issue #120).
+    /// </summary>
+    public const double DefaultSkyLightValue = 750;
 
     /// <summary>
     /// Overlay shader source. When <paramref name="sunIntensity"/> &gt; 0, the
@@ -72,7 +80,8 @@ public static class SkyboxReconstruction
     /// </summary>
     private static string ShaderSource(string texture, string imageBase, double skyLightValue,
         double sunIntensity = 0, double sunDegrees = 120, double sunElevation = 40,
-        double sunR = 1.0, double sunG = 0.54, double sunB = 0.629)
+        double sunR = 1.0, double sunG = 0.54, double sunB = 0.629, int skyIterations = 16,
+        double surfaceLight = 0, int skySampleColor = 1, int lightSubdivide = 0)
     {
         // Sun-enabled overlay (game-shader convention, e.g. textures/mp/h_yavin:
         // only `sun`, plus q3map_surfacelight by the bake) — the directional sun
@@ -95,7 +104,22 @@ public static class SkyboxReconstruction
         }
         else
         {
-            body.Append("    q3map_skyLight     ").Append($"{skyLightValue:0.##} 16 -90 90 1\n");
+            body.Append("    q3map_skyLight     ").Append($"{skyLightValue:0.##} {skyIterations} -90 90 {skySampleColor}\n");
+        }
+        if (surfaceLight > 0)
+        {
+            // Surface lights: point lights at subdivided surface centers
+            // (Garux light.cpp, si.value) — a diffuse-ish reconstruction
+            // lever for sky faces when skyLight suns under-deliver.
+            body.Append("    q3map_surfacelight ").Append($"{surfaceLight:0.##}\n");
+        }
+        if (lightSubdivide > 0)
+        {
+            // q3map_lightSubdivide: world-unit cell size for surface-light
+            // subdivision (default 999). The pre-Q3Map2 sky recipe used
+            // 256 — sky boxes are huge, so the default yields ~64 lights
+            // per face instead of ~1024.
+            body.Append("    q3map_lightSubdivide ").Append($"{lightSubdivide}\n");
         }
         body.Append("}\n");
         return body.ToString();
@@ -198,13 +222,14 @@ public static class SkyboxReconstruction
     public static string InstallShader(string gameDir, string imageBase,
         double skyLightValue = DefaultSkyLightValue,
         double sunIntensity = 0, double sunDegrees = 120, double sunElevation = 40,
-        double sunR = 1.0, double sunG = 0.54, double sunB = 0.629)
+        double sunR = 1.0, double sunG = 0.54, double sunB = 0.629, int skyIterations = 16,
+        double surfaceLight = 0, int skySampleColor = 1, int lightSubdivide = 0)
     {
         string dir = Path.Combine(gameDir, "base", "shaders");
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, ShaderFileName);
         string text = ShaderSource(TextureName, imageBase, skyLightValue,
-            sunIntensity, sunDegrees, sunElevation, sunR, sunG, sunB);
+            sunIntensity, sunDegrees, sunElevation, sunR, sunG, sunB, skyIterations, surfaceLight, skySampleColor, lightSubdivide);
         if (!File.Exists(path) || File.ReadAllText(path) != text)
             File.WriteAllText(path, text);
         return path;
