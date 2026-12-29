@@ -58,7 +58,15 @@ public static class SkyboxReconstruction
     /// the fit's residual gain tells you how far off it is. Re-tune via
     /// --sky-value.
     /// </summary>
-    public const double DefaultSkyLightValue = 130;
+    /// <summary>
+    /// Default q3map_skyLight value for the fit/sky overlay. Measured
+    /// optimum on all three SP fixtures (probe-only, ambient-only L1):
+    /// t1_sour 130→180.20, 750→165.59; academy1 103.47→84.04;
+    /// vjun1 226.15 (sky 150)→217.90. Peak 750-1000, degrading past
+    /// 1000. This is a wash-energy calibration only — it does not make
+    /// the fit gate pass on diffuse maps (see issue #120).
+    /// </summary>
+    public const double DefaultSkyLightValue = 750;
 
     /// <summary>
     /// Overlay shader source. When <paramref name="sunIntensity"/> &gt; 0, the
