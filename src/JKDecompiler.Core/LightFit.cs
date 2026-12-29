@@ -83,6 +83,8 @@ namespace JKDecompiler.Core
         public double SurfaceLight = 0;
         /// <summary>q3map_skyLight sample_color flag (1 = sample sun colors from the sky image).</summary>
         public int SkySampleColor = 1;
+        /// <summary>q3map_lightSubdivide for the fit/sky overlay (0 = compiler default 999).</summary>
+        public int LightSubdivide = 0;
         /// <summary>Directional sun intensity for the fit/sky overlay (0 = no sun key — back-compat).</summary>
         public double SunIntensity = 0;
         /// <summary>Sun azimuth in degrees — 0 = from the east, 90 = north (JKA convention).</summary>
@@ -1870,7 +1872,7 @@ namespace JKDecompiler.Core
                 string shaderPath = SkyboxReconstruction.InstallShader(GameDir,
                     SkyboxReconstruction.SkyImageBase(origBsp), Options.SkyLightValue,
                     Options.SunIntensity, Options.SunDegrees, Options.SunElevation,
-                    1.0, 0.54, 0.629, Options.SkyIterations, Options.SurfaceLight, Options.SkySampleColor);
+                    1.0, 0.54, 0.629, Options.SkyIterations, Options.SurfaceLight, Options.SkySampleColor, Options.LightSubdivide);
                 Console.Error.WriteLine($"[sky] re-textured {skyRetextured} sky sides " +
                     $"({string.Join(", ", skyTextures)}) → {SkyboxReconstruction.TextureName}, shader {shaderPath} (" +
                     (Options.SunIntensity > 0 ? $"sun {Options.SunIntensity:0.##} @ {Options.SunDegrees:0.##}°/{Options.SunElevation:0.##}°" : $"skyLight {Options.SkyLightValue:0.##}") + ")");

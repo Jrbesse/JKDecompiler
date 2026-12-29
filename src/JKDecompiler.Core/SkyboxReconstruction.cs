@@ -73,7 +73,7 @@ public static class SkyboxReconstruction
     private static string ShaderSource(string texture, string imageBase, double skyLightValue,
         double sunIntensity = 0, double sunDegrees = 120, double sunElevation = 40,
         double sunR = 1.0, double sunG = 0.54, double sunB = 0.629, int skyIterations = 16,
-        double surfaceLight = 0, int skySampleColor = 1)
+        double surfaceLight = 0, int skySampleColor = 1, int lightSubdivide = 0)
     {
         // Sun-enabled overlay (game-shader convention, e.g. textures/mp/h_yavin:
         // only `sun`, plus q3map_surfacelight by the bake) — the directional sun
@@ -104,6 +104,14 @@ public static class SkyboxReconstruction
             // (Garux light.cpp, si.value) — a diffuse-ish reconstruction
             // lever for sky faces when skyLight suns under-deliver.
             body.Append("    q3map_surfacelight ").Append($"{surfaceLight:0.##}\n");
+        }
+        if (lightSubdivide > 0)
+        {
+            // q3map_lightSubdivide: world-unit cell size for surface-light
+            // subdivision (default 999). The pre-Q3Map2 sky recipe used
+            // 256 — sky boxes are huge, so the default yields ~64 lights
+            // per face instead of ~1024.
+            body.Append("    q3map_lightSubdivide ").Append($"{lightSubdivide}\n");
         }
         body.Append("}\n");
         return body.ToString();
@@ -207,13 +215,13 @@ public static class SkyboxReconstruction
         double skyLightValue = DefaultSkyLightValue,
         double sunIntensity = 0, double sunDegrees = 120, double sunElevation = 40,
         double sunR = 1.0, double sunG = 0.54, double sunB = 0.629, int skyIterations = 16,
-        double surfaceLight = 0, int skySampleColor = 1)
+        double surfaceLight = 0, int skySampleColor = 1, int lightSubdivide = 0)
     {
         string dir = Path.Combine(gameDir, "base", "shaders");
         Directory.CreateDirectory(dir);
         string path = Path.Combine(dir, ShaderFileName);
         string text = ShaderSource(TextureName, imageBase, skyLightValue,
-            sunIntensity, sunDegrees, sunElevation, sunR, sunG, sunB, skyIterations, surfaceLight, skySampleColor);
+            sunIntensity, sunDegrees, sunElevation, sunR, sunG, sunB, skyIterations, surfaceLight, skySampleColor, lightSubdivide);
         if (!File.Exists(path) || File.ReadAllText(path) != text)
             File.WriteAllText(path, text);
         return path;
