@@ -159,6 +159,13 @@ namespace JKDecompiler.Core
         (new Vector3(1856, 1216, 280), 3000, new Vector3(120, 180, 255), 1),
     };
 
+    /// <summary>Ground-truth lights of BuildLightRecoveryRadii() (512 / 2048 radii).</summary>
+    public static (Vector3 Pos, int Level, Vector3 Color, int Style, int Radius)[] LightRecoveryTruthRadii() => new[]
+    {
+        (new Vector3(768, 2304, 300), 4000, new Vector3(255, 160, 80), 0, 512),
+        (new Vector3(1856, 1216, 280), 3000, new Vector3(120, 180, 255), 1, 2048),
+    };
+
     public static BspData Build()
     {
         var d = new BspData();

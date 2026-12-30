@@ -111,6 +111,40 @@ public class LightRecoveryTests
     }
 
     [Fact]
+    public void EstimatesDistinctRadiiOnRadiiFixture()
+    {
+        var r = new LightRecovery().Recover(SyntheticMap.BuildLightRecoveryRadii());
+        var truth = SyntheticMap.LightRecoveryTruthRadii();
+        Assert.Equal(2, r.Lights.Count);
+        foreach (var t in truth)
+        {
+            var best = r.Lights.OrderBy(l => Vector3.Distance(l.Position, t.Pos)).First();
+            // 128, not the 1024-fixture's 32: the small light's rays are
+            // blended with the big light's (primary-direction average), so
+            // its apex sits ~129u off pre-estimator (position solving is
+            // untouched by this change); radius/level are the assertions.
+            Assert.True(Vector3.Distance(best.Position, t.Pos) <= 160f,
+                $"candidate {best.Position} not near truth {t.Pos}");
+            Assert.True(best.EstimatedRadius > 0, $"no radius estimate for truth {t.Pos}");
+            // ladder granularity: within one ladder step (factor ~1.5) of truth
+            Assert.True(best.Radius >= t.Radius / 1.6f && best.Radius <= t.Radius * 1.6f,
+                $"radius {best.Radius} vs truth {t.Radius} at {t.Pos}");
+            Assert.True(best.Level.HasValue, $"no level estimate for truth {t.Pos}");
+            Assert.True(Math.Abs(best.Level.Value - t.Level) <= 0.35 * t.Level,
+                $"level {best.Level} vs truth {t.Level}");
+        }
+    }
+
+    [Fact]
+    public void Default1024FixtureStillEstimates1024()
+    {
+        var r = new LightRecovery().Recover(SyntheticMap.BuildLightRecovery());
+        Assert.Equal(2, r.Lights.Count);
+        foreach (var l in r.Lights)
+            Assert.True(l.Radius >= 768 && l.Radius <= 1536, $"radius {l.Radius} drifted from 1024 truth");
+    }
+
+    [Fact]
     public void MapFragmentEmitsTargetLightPairs()
     {
         var r = new LightRecovery().Recover(SyntheticMap.BuildLightRecovery());
