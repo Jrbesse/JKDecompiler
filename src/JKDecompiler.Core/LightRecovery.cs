@@ -16,6 +16,7 @@ namespace JKDecompiler.Core
         public int? Level;                  // estimated JA "light" level (null = fully saturated grid)
         public int LevelLowerBound;         // conservative bound from saturated samples
         public int Radius = 1024;           // assumed q3map2 default; stage 2 refits
+        public int EstimatedRadius;         // per-seed radius from EstimateLevel (0 = estimation failed, Radius stands)
         public int Style;                   // dominant light style of the cluster
         public int CellCount;
         public float RayDistMedian;         // median distance from Position to each cluster ray
@@ -104,8 +105,11 @@ namespace JKDecompiler.Core
     ///      with the most inliers, then refine.
     ///   4. an apex is accepted with >= MinCells inliers, >= 70% forward rays
     ///      and median ray distance <= MaxRayDist. Color = normalized centroid;
-    ///      level = median(255 * m_max / atten) over unsaturated samples
-    ///      (saturated bytes 255 only give a lower bound); style = dominant.
+    ///      level and radius = joint fit: the radius whose quadratic
+    ///      attenuation makes the implied levels (255 * m_max / atten) most
+    ///      constant across inliers (see EstimateLevel); stage-1 seeds were
+    ///      hardcoded to radius 1024 before this, which zeroed stage-2
+    ///      correlation for lights whose true radius differs (JKDecompiler#120).
     ///   5. post-pass: a candidate whose samples are all consistent with a
     ///      single light at a larger same-color candidate's position (level-
     ///      free test: implied-level IQR/median <= 30% at that position) is a
@@ -130,7 +134,7 @@ namespace JKDecompiler.Core
         public int MaxIterations = 80;
         public float ColorAngleDeg = 12f;   // max angle between two linked samples' directed colors
         public float RayPairTol = 24f;      // max min-distance between two linked rays' closest points
-        public int Radius = 1024;           // assumed light radius for the level estimate
+        public int Radius = 1024;           // default / fallback radius for the level estimate; EstimateLevel refits per seed
         public int LevelMin = 255;
         public int LevelMax = 12000;
         public int MaxPeels = 48;              // max lights peeled from one supercluster
@@ -361,7 +365,7 @@ namespace JKDecompiler.Core
                     {
                         if (m >= 255f) continue; // saturated byte: no level info
                         float d = Vector3.Distance(b.Position, P);
-                        double dr = d / (double)Radius;
+                        double dr = d / (double)b.Radius; // the larger candidate's own estimated radius
                         double atten = Math.Max(0.0, 1.0 - dr * dr);
                         if (atten < 0.05) continue;
                         vals.Add(255.0 * m / atten);
@@ -482,7 +486,7 @@ namespace JKDecompiler.Core
                     return;
                 }
 
-                var (level, lowerBound, saturated, consistency) = EstimateLevel(s, L);
+                var (level, lowerBound, saturated, consistency, estRadius, estimated) = EstimateLevel(s, L);
                 // Direction-field agreement: a true point light's grid
                 // directions are normalize(L - P) within byte quantization
                 // (~1-2 deg). Virtual lens/noise apexes only converge
@@ -505,7 +509,8 @@ namespace JKDecompiler.Core
                     Color = new Vector3(color.X, color.Y, color.Z),
                     Level = level,
                     LevelLowerBound = lowerBound,
-                    Radius = Radius,
+                    Radius = estRadius,
+                    EstimatedRadius = estimated ? estRadius : 0,
                     Style = DominantStyle(s),
                     CellCount = s.Count,
                     RayDistMedian = rayMed,
@@ -646,37 +651,84 @@ namespace JKDecompiler.Core
             return true;
         }
 
-        private (int? Level, int LowerBound, bool Saturated, double Consistency) EstimateLevel(List<Sample> s, Vector3 L)
+        /// <summary>Radii tried by EstimateLevel (log-ish ladder around the
+        /// q3map2 default 1024; the synthetic fixture exercises 512/2048).</summary>
+        private static readonly int[] RadiusCandidates =
+            { 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192 };
+
+        /// <summary>
+        /// Joint level + radius estimate. For a candidate radius, each
+        /// unsaturated inlier implies a level 255 * m_max / atten(d/r)
+        /// (direction factor d in [0.25,1] absorbed in the tolerance, as
+        /// before); at the true radius those implied levels are constant
+        /// (up to that factor and byte quantization), and at any other
+        /// radius they drift systematically with distance. Pick the
+        /// candidate minimising IQR/median of the implied levels, requiring
+        /// it to explain at least half the unsaturated samples (a radius
+        /// smaller than the light's footprint discards real samples as
+        /// atten &lt; 0.05). Among candidates within 5% of the best score,
+        /// prefer the one log-closest to the configured default Radius —
+        /// real grids carry the direction-factor scatter, so an aggressive
+        /// minimum on noisy data is overfitting. Saturated bytes (255)
+        /// give only a level lower bound at the chosen radius.
+        /// Returns (level, lowerBound, saturated, consistency, radius,
+        /// estimated): estimated=false when no candidate was valid, in
+        /// which case radius is the configured default and level is null
+        /// if fewer than 3 usable samples remain at that radius.
+        /// </summary>
+        private (int? Level, int LowerBound, bool Saturated, double Consistency, int Radius, bool Estimated) EstimateLevel(List<Sample> s, Vector3 L)
         {
-            var vals = new List<double>();
-            double lb = 0; int satCount = 0;
-            foreach (var x in s)
+            var pts = s.Select(x => (Dist: Vector3.Distance(L, x.Pos), M: Math.Max(x.R, Math.Max(x.G, x.B)))).ToList();
+            int unsaturated = pts.Count(p => p.M < 255f);
+
+            (List<double> Vals, int SatCount, double Lb) Evaluate(int r)
             {
-                float d = Vector3.Distance(L, x.Pos);
-                double dr = d / (double)Radius;
-                double atten = Math.Max(0.0, 1.0 - dr * dr);
-                if (atten < 0.05) continue;
-                float m = Math.Max(x.R, Math.Max(x.G, x.B));
-                if (m >= 255f) { satCount++; lb = Math.Max(lb, 255.0 / atten); continue; }
-                // directed max channel = (level/255) * atten * colorMax(=1)
-                // (direction factor d in [0.25,1] is absorbed in the tolerance)
-                vals.Add(255.0 * m / atten);
-            }
-            double consistency = 1;
-            int lowerBound = (int)Math.Round(lb);
-            if (vals.Count >= 3)
-            {
-                vals.Sort();
-                double v = vals[vals.Count / 2];
-                if (vals.Count >= 12)
+                var vals = new List<double>();
+                double lb = 0; int sat = 0;
+                foreach (var (d, m) in pts)
                 {
-                    double iqr = vals[(int)(vals.Count * 0.75)] - vals[(int)(vals.Count * 0.25)];
-                    consistency = v > 0 ? iqr / v : 1;
+                    double dr = d / (double)r;
+                    double atten = Math.Max(0.0, 1.0 - dr * dr);
+                    if (atten < 0.05) continue;
+                    if (m >= 255f) { sat++; lb = Math.Max(lb, 255.0 / atten); continue; }
+                    vals.Add(255.0 * m / atten);
                 }
-                v = Math.Clamp(v, LevelMin, LevelMax);
-                return ((int)Math.Round(v), Math.Max(lowerBound, (int)Math.Round(v)), satCount == vals.Count, consistency);
+                vals.Sort();
+                return (vals, sat, lb);
             }
-            return (null, lowerBound, satCount > 0 || vals.Count == 0, 1);
+
+            static double Scatter(List<double> v)
+            {
+                double med = v[v.Count / 2];
+                if (med <= 0) return double.PositiveInfinity;
+                double lo = v[Math.Clamp((int)(v.Count * 0.25), 0, v.Count - 1)];
+                double hi = v[Math.Clamp((int)(v.Count * 0.75), 0, v.Count - 1)];
+                return (hi - lo) / med;
+            }
+
+            var scored = new List<(int R, double Score, List<double> Vals, int SatCount, double Lb)>();
+            foreach (int r in RadiusCandidates)
+            {
+                var (vals, sat, lb) = Evaluate(r);
+                if (vals.Count < 3 || vals.Count < 0.5 * unsaturated) continue;
+                scored.Add((r, Scatter(vals), vals, sat, lb));
+            }
+            if (scored.Count == 0)
+            {
+                var (v0, sat0, lb0) = Evaluate(Radius);
+                return (null, (int)Math.Round(lb0), sat0 > 0 || v0.Count == 0, 1, Radius, false);
+            }
+            double best = scored.Min(c => c.Score);
+            var chosen = scored
+                .Where(c => c.Score <= best * 1.05 + 0.02)
+                .OrderBy(c => Math.Abs(Math.Log((double)c.R / Math.Max(1, Radius))))
+                .First();
+            double med = chosen.Vals[chosen.Vals.Count / 2];
+            double consistency = chosen.Vals.Count >= 12
+                ? (chosen.Vals[(int)(chosen.Vals.Count * 0.75)] - chosen.Vals[(int)(chosen.Vals.Count * 0.25)]) / med
+                : 1;
+            int level = (int)Math.Round(Math.Clamp(med, LevelMin, LevelMax));
+            return (level, Math.Max((int)Math.Round(chosen.Lb), level), chosen.SatCount == chosen.Vals.Count, consistency, chosen.R, true);
         }
 
         private Vector3 IterateApex(List<Sample> s, Vector3 L, float mapExtent, out bool diverged)

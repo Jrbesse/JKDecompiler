@@ -312,6 +312,7 @@ static class RunCli
                 level = l.Level,
                 levelLowerBound = l.LevelLowerBound,
                 radius = l.Radius,
+                estimatedRadius = l.EstimatedRadius, // 0 = estimation failed, radius is the configured default
                 color = new[] { (int)l.Color.X, (int)l.Color.Y, (int)l.Color.Z },
                 style = l.Style,
                 cells = l.CellCount,
